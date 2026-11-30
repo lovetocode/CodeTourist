@@ -1,9 +1,18 @@
 extends Control
 
-const LANGS := ["Any", "C", "Pascal", "Assembly", "C++", "Python"]
+const LANGS := ["Any","GDScript","C", "Pascal", "Assembly", "C++", "Python"]
 const BLUE := Color(0.2, 0.4, 0.9, 0.3)
 const RED := Color(0.9, 0.2, 0.2, 0.3)
 const CLEAR := Color(0, 0, 0, 0)
+
+const PALETTES := {
+	"Green":  {"bg": "000800", "fg": "33ff33", "btn": "0a2a0a", "hi": "1f5f1f"},
+	"Amber":  {"bg": "120a00", "fg": "ffb000", "btn": "2a1a00", "hi": "5a3a00"},
+	"Orange": {"bg": "0a0a0a", "fg": "ff7a1a", "btn": "251205", "hi": "5a2c0a"},
+	"C64":    {"bg": "352879", "fg": "a79df0", "btn": "4a3c9a", "hi": "6c5eb5"},
+	"Mono":   {"bg": "000000", "fg": "ffffff", "btn": "1a1a1a", "hi": "444444"},
+}
+var bg_rect: ColorRect
 
 var store := Store.new()
 var gh: GitHub
@@ -41,11 +50,32 @@ var reading := false
 var read_line := 0
 var speed_btn: Button
 
+const TIMER_CHOICES := [5, 10, 20, 30]
+var timer_choice := 1
+var timer: Timer
+var time_left := 0
+var timer_btn: Button
+var timer_label: Label
+
+var settings_screen: VBoxContainer
+var theme_pick: OptionButton
+var mins_pick: OptionButton
+var font_label: Label
+var cache_label: Label
+
+var explain_box: VBoxContainer
+var explain_label: Label
+var explain_word := ""
+
+
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
-	var t := Theme.new()
-	t.default_font_size = 22
-	theme = t
+	bg_rect = ColorRect.new()
+	bg_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg_rect)
+	apply_palette(str(store.data.get("palette", "Green")))
+	
+	timer_choice = int(store.data.get("timer_choice", 1))
 
 	gh = GitHub.new()
 	gh.token = str(store.data["token"])
@@ -64,10 +94,19 @@ func _ready() -> void:
 
 	var root := VBoxContainer.new()
 	margin.add_child(root)
+	
+	timer = Timer.new()
+	timer.wait_time = 1.0
+	timer.timeout.connect(on_tick)
+	add_child(timer)
+	time_left = int(store.data["timer_left"])
+	if time_left <= 0:
+		time_left = TIMER_CHOICES[timer_choice] * 60
 
 	var nav := HBoxContainer.new()
 	nav.add_child(make_btn("Search", show_screen.bind("search")))
 	nav.add_child(make_btn("Saved", open_saved))
+	nav.add_child(make_btn("Settings", open_settings))
 	root.add_child(nav)
 
 	status = Label.new()
@@ -77,12 +116,15 @@ func _ready() -> void:
 	build_files(root)
 	build_reader(root)
 	build_saved(root)
+	build_settings(root)
+	update_timer_ui()
 	show_screen("search")
 
 func make_btn(text: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.pressed.connect(cb)
+	b.custom_minimum_size = Vector2(0, 56)
 	return b
 
 func show_screen(which: String) -> void:
@@ -90,14 +132,18 @@ func show_screen(which: String) -> void:
 	files_screen.visible = which == "files"
 	reader_screen.visible = which == "reader"
 	saved_screen.visible = which == "saved"
+	settings_screen.visible = which == "settings"
 	
 	if which != "reader":
 		stop_reading()
-
+	
+	if which != "reader":
+		save_session()
+		
 func error_text(r: Dictionary) -> String:
 	var c: int = r.get("code", 0)
 	if c == 403 or c == 429:
-		return "GitHub rate limit hit. Wait a bit, or add a token in Saved."
+		return "GitHub rate limit hit. Wait a bit, or add a token in Settings."
 	if c == 0:
 		return "No connection, or the request failed."
 	return "Error " + str(c)
@@ -120,12 +166,16 @@ func build_search(root: Control) -> void:
 	for l in LANGS:
 		lang_pick.add_item(l)
 	row.add_child(lang_pick)
-	row.add_child(make_btn("Go", do_search))
+	var go := make_btn("Go", do_search)
+	go.custom_minimum_size = Vector2(100, 64)
+	row.add_child(go)
 
 	small_check = CheckBox.new()
 	small_check.text = "Small repos only"
 	small_check.button_pressed = true
 	search_screen.add_child(small_check)
+	
+	search_screen.add_child(make_btn("Resume last file", resume_last))
 
 	results = ItemList.new()
 	results.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -233,7 +283,7 @@ func build_reader(root: Control) -> void:
 	reader_screen.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(reader_screen)
 
-	var row := HBoxContainer.new()
+	var row := HFlowContainer.new()
 	row.add_child(make_btn("< Back", func(): show_screen(came_from)))
 	row.add_child(make_btn("A-", change_font.bind(-2)))
 	row.add_child(make_btn("A+", change_font.bind(2)))
@@ -251,9 +301,28 @@ func build_reader(root: Control) -> void:
 	row2.add_child(speed_btn)
 	reader_screen.add_child(row2)
 	
+	row2.add_child(make_btn("Mins", cycle_mins))
+	timer_btn = make_btn("Start", toggle_timer)
+	row2.add_child(timer_btn)
+	timer_label = Label.new()
+	row2.add_child(timer_label)
+	
+	row2.add_child(make_btn("Explain", explain))
+	
 
 	file_title = Label.new()
 	reader_screen.add_child(file_title)
+	
+	explain_box = VBoxContainer.new()
+	explain_box.visible = false
+	explain_label = Label.new()
+	explain_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	explain_box.add_child(explain_label)
+	var erow := HFlowContainer.new()
+	erow.add_child(make_btn("Search web", search_word))
+	erow.add_child(make_btn("Close", func(): explain_box.visible = false))
+	explain_box.add_child(erow)
+	reader_screen.add_child(explain_box)
 
 	code = CodeEdit.new()
 	code.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -290,6 +359,9 @@ func build_reader(root: Control) -> void:
 
 func open_file(key: String, jump_line: int = 0) -> void:
 	cur_key = key
+	explain_box.visible = false
+	if jump_line == 0:
+		jump_line = int(store.data["resume"].get(key, 0))
 	file_title.text = key
 	show_screen("reader")
 	var text := store.cache_get(key)
@@ -424,6 +496,12 @@ func make_highlighter(ext: String) -> CodeHighlighter:
 			h.add_color_region(";", "", comment, true)
 			h.add_color_region("/*", "*/", comment)
 			h.add_color_region("\"", "\"", str_col, true)
+		"gd":
+			kw = ["if","elif","else","for","while","match","break","continue","pass","return","func","class","class_name","extends","var","const","static","signal","enum","await","in","is","as","and","or","not","self","true","false","null","void","preload","export","onready","tool","super"]
+			h.add_color_region("#", "", comment, true)
+			h.add_color_region("\"\"\"", "\"\"\"", str_col)
+			h.add_color_region("\"", "\"", str_col, true)
+			h.add_color_region("'", "'", str_col, true)
 		_:
 			h.add_color_region("//", "", comment, true)
 			h.add_color_region("#", "", comment, true)
@@ -455,16 +533,6 @@ func build_saved(root: Control) -> void:
 	saved_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	saved_list.item_clicked.connect(func(i, _p, _b): on_saved(i))
 	saved_screen.add_child(saved_list)
-
-	var tok := LineEdit.new()
-	tok.placeholder_text = "GitHub token (optional, press Enter to save)"
-	tok.secret = true
-	tok.text = str(store.data["token"])
-	tok.text_submitted.connect(func(t):
-		store.data["token"] = t
-		gh.token = t
-		store.save())
-	saved_screen.add_child(tok)
 
 func open_saved() -> void:
 	show_screen("saved")
@@ -505,3 +573,208 @@ func open_repo_page() -> void:
 		return
 	var parts := cur_key.split("/", true, 2)
 	OS.shell_open("https://github.com/%s/%s" % [parts[0], parts[1]])
+	
+func box(fill: Color, border: Color) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = fill
+	s.border_color = border
+	s.set_border_width_all(2)
+	s.set_content_margin_all(8)
+	return s
+
+func cycle_theme() -> void:
+	var names := PALETTES.keys()
+	var i := names.find(str(store.data.get("palette", "Green")))
+	apply_palette(names[(i + 1) % names.size()])
+
+func apply_palette(pname: String) -> void:
+	var p: Dictionary = PALETTES[pname]
+	var bg := Color(p["bg"])
+	var fg := Color(p["fg"])
+	var btn := Color(p["btn"])
+	var hi := Color(p["hi"])
+	var t := Theme.new()
+	t.default_font_size = 22
+	for type in ["Button", "OptionButton"]:
+		t.set_stylebox("normal", type, box(btn, fg))
+		t.set_stylebox("hover", type, box(hi, fg))
+		t.set_stylebox("pressed", type, box(fg, fg))
+		t.set_stylebox("focus", type, box(btn, fg))
+		t.set_color("font_color", type, fg)
+		t.set_color("font_hover_color", type, fg)
+		t.set_color("font_pressed_color", type, bg)
+		t.set_color("font_focus_color", type, fg)
+	t.set_color("font_color", "Label", fg)
+	for state in ["normal", "pressed", "hover", "hover_pressed", "focus"]:
+		t.set_stylebox(state, "CheckBox", StyleBoxEmpty.new())
+	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color", "font_focus_color"]:
+		t.set_color(c, "CheckBox", fg)
+	for type in ["LineEdit", "TextEdit"]:
+		t.set_stylebox("normal", type, box(bg, fg))
+		t.set_stylebox("focus", type, box(bg, fg))
+		t.set_color("font_color", type, fg)
+	t.set_color("font_placeholder_color", "LineEdit", fg.darkened(0.4))
+	t.set_color("caret_color", "LineEdit", fg)
+	t.set_stylebox("panel", "ItemList", box(bg, fg))
+	t.set_stylebox("selected", "ItemList", box(hi, fg))
+	t.set_stylebox("selected_focus", "ItemList", box(hi, fg))
+	t.set_color("font_color", "ItemList", fg)
+	t.set_color("font_selected_color", "ItemList", fg)
+	t.set_stylebox("panel", "PopupMenu", box(bg, fg))
+	t.set_stylebox("hover", "PopupMenu", box(hi, fg))
+	t.set_color("font_color", "PopupMenu", fg)
+	t.set_color("font_hover_color", "PopupMenu", fg)
+	theme = t
+	bg_rect.color = bg
+	store.data["palette"] = pname
+	store.save()
+
+func cycle_mins() -> void:
+	if not timer.is_stopped():
+		return
+	timer_choice = (timer_choice + 1) % TIMER_CHOICES.size()
+	store.data["timer_choice"] = timer_choice
+	time_left = TIMER_CHOICES[timer_choice] * 60
+	update_timer_ui()
+
+func toggle_timer() -> void:
+	if not timer.is_stopped():
+		pause_timer()
+		return
+	if time_left <= 0:
+		time_left = TIMER_CHOICES[timer_choice] * 60
+	timer.start()
+	update_timer_ui()
+
+func pause_timer() -> void:
+	timer.stop()
+	save_session()
+	update_timer_ui()
+
+func on_tick() -> void:
+	time_left -= 1
+	if time_left % 10 == 0:
+		save_session()
+	if time_left <= 0:
+		time_left = 0
+		timer.stop()
+		stop_reading()
+		save_session()
+		status.text = "Time's up! Nice reading."
+		Input.vibrate_handheld(500)
+	update_timer_ui()
+
+func update_timer_ui() -> void:
+	timer_label.text = "%d:%02d" % [int(time_left / 60.0), time_left % 60]
+	timer_btn.text = "Pause" if not timer.is_stopped() else "Start"
+
+func save_session() -> void:
+	store.data["timer_left"] = time_left
+	if cur_key != "":
+		store.data["resume"][cur_key] = code.get_caret_line()
+		store.data["last_file"] = cur_key
+	store.save()
+
+func resume_last() -> void:
+	var k := str(store.data["last_file"])
+	if k == "":
+		status.text = "Nothing to resume yet."
+		return
+	came_from = "search"
+	open_file(k)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if timer and not timer.is_stopped():
+			pause_timer()
+		else:
+			save_session()
+			
+func build_settings(root: Control) -> void:
+	settings_screen = VBoxContainer.new()
+	settings_screen.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(settings_screen)
+
+	settings_screen.add_child(make_label("Theme"))
+	theme_pick = OptionButton.new()
+	for n in PALETTES.keys():
+		theme_pick.add_item(n)
+	theme_pick.selected = PALETTES.keys().find(str(store.data.get("palette", "Green")))
+	theme_pick.item_selected.connect(func(i): apply_palette(theme_pick.get_item_text(i)))
+	settings_screen.add_child(theme_pick)
+
+	settings_screen.add_child(make_label("Code font size"))
+	var frow := HBoxContainer.new()
+	frow.add_child(make_btn("A-", settings_font.bind(-2)))
+	font_label = make_label("Size: %d" % int(store.data["font_size"]))
+	frow.add_child(font_label)
+	frow.add_child(make_btn("A+", settings_font.bind(2)))
+	settings_screen.add_child(frow)
+
+	settings_screen.add_child(make_label("Default reading timer"))
+	mins_pick = OptionButton.new()
+	for m in TIMER_CHOICES:
+		mins_pick.add_item("%d min" % m)
+	mins_pick.selected = timer_choice
+	mins_pick.item_selected.connect(func(i):
+		timer_choice = i
+		store.data["timer_choice"] = i
+		store.save()
+		if timer.is_stopped():
+			time_left = TIMER_CHOICES[i] * 60
+			update_timer_ui())
+	settings_screen.add_child(mins_pick)
+
+	settings_screen.add_child(make_label("GitHub token (optional)"))
+	var tok := LineEdit.new()
+	tok.placeholder_text = "Paste token, press Enter to save"
+	tok.secret = true
+	tok.text = str(store.data["token"])
+	tok.text_submitted.connect(func(t):
+		store.data["token"] = t
+		gh.token = t
+		store.save()
+		status.text = "Token saved.")
+	settings_screen.add_child(tok)
+
+	cache_label = make_label("")
+	settings_screen.add_child(cache_label)
+	settings_screen.add_child(make_btn("Clear cache", func():
+		store.clear_cache()
+		refresh_cache_label()))
+
+func make_label(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	return l
+
+func settings_font(delta: int) -> void:
+	change_font(delta)
+	font_label.text = "Size: %d" % int(store.data["font_size"])
+
+func refresh_cache_label() -> void:
+	cache_label.text = "Cache: %.1f KB" % (store.cache_size() / 1024.0)
+
+func open_settings() -> void:
+	show_screen("settings")
+	refresh_cache_label()
+	
+func explain() -> void:
+	if cur_key == "":
+		return
+	var w := code.get_word_under_caret().strip_edges()
+	if w == "":
+		status.text = "Tap in the middle of a word first."
+		return
+	explain_word = w
+	var info := Glossary.lookup(w)
+	if info == "":
+		info = "No built-in entry yet. Try Search web."
+	explain_label.text = "%s: %s" % [w, info]
+	explain_box.visible = true
+
+func search_word() -> void:
+	if explain_word == "":
+		return
+	var q := explain_word + " " + cur_key.get_extension() + " programming"
+	OS.shell_open("https://duckduckgo.com/?q=" + q.uri_encode())

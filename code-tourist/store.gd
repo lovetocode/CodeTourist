@@ -12,6 +12,10 @@ var data := {
 	"favorites": [],
 	"font_size": 18,
 	"token": "",
+		"timer_left": 0,
+	"resume": {},
+	"last_file": "",
+	"timer_choice": 1,
 }
 
 func _init() -> void:
@@ -50,3 +54,19 @@ func cache_put(key: String, text: String) -> void:
 	DirAccess.make_dir_recursive_absolute(CACHE)
 	var f := FileAccess.open(CACHE + key.md5_text(), FileAccess.WRITE)
 	f.store_string(text)
+	
+func cache_size() -> int:
+	var total := 0
+	var d := DirAccess.open(CACHE)
+	if d == null:
+		return 0
+	for f in d.get_files():
+		total += FileAccess.get_file_as_bytes(CACHE + f).size()
+	return total
+
+func clear_cache() -> void:
+	var d := DirAccess.open(CACHE)
+	if d == null:
+		return
+	for f in d.get_files():
+		d.remove(f)
