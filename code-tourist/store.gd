@@ -26,6 +26,14 @@ func _init() -> void:
 	if parsed is Dictionary:
 		for k in parsed:
 			data[k] = parsed[k]
+			
+	for kind in ["bookmarks", "confused"]:
+		var d: Dictionary = data[kind]
+		for key in d:
+			var fixed: Array = []
+			for l in d[key]:
+				fixed.append(int(l))
+			d[key] = fixed
 
 func save() -> void:
 	var f := FileAccess.open(PATH, FileAccess.WRITE)

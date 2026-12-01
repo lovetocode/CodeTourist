@@ -52,3 +52,23 @@ func list_dir(repo: String, path: String) -> Dictionary:
 			return a["name"].to_lower() < b["name"].to_lower())
 		r["entries"] = entries
 	return r
+	
+func repo_summary(repo: String) -> Dictionary:
+	var info: Dictionary = await fetch("%s/repos/%s" % [API, repo])
+	if not info["ok"]:
+		return info
+	var out := {"ok": true, "code": 200}
+	var j = JSON.parse_string(info["text"])
+	out["info"] = j if j is Dictionary else {}
+	var langs: Dictionary = await fetch("%s/repos/%s/languages" % [API, repo])
+	var lj = JSON.parse_string(langs["text"]) if langs["ok"] else null
+	out["languages"] = lj if lj is Dictionary else {}
+	var rd: Dictionary = await fetch("%s/repos/%s/readme" % [API, repo])
+	var readme := ""
+	if rd["ok"]:
+		var rj = JSON.parse_string(rd["text"])
+		if rj is Dictionary and rj.has("content"):
+			var raw := Marshalls.base64_to_raw(str(rj["content"]).replace("\n", ""))
+			readme = raw.get_string_from_utf8()
+	out["readme"] = readme
+	return out

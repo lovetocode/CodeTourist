@@ -57,6 +57,12 @@ var time_left := 0
 var timer_btn: Button
 var timer_label: Label
 
+var find_box: HBoxContainer
+var find_edit: LineEdit
+var find_count: Label
+var func_box: VBoxContainer
+var func_list: ItemList
+
 var settings_screen: VBoxContainer
 var theme_pick: OptionButton
 var mins_pick: OptionButton
@@ -66,6 +72,12 @@ var cache_label: Label
 var explain_box: VBoxContainer
 var explain_label: Label
 var explain_word := ""
+
+var summary_box: VBoxContainer
+var summary_label: Label
+var summary_cache := {}
+
+var loaded_key := ""
 
 
 func _ready() -> void:
@@ -103,12 +115,18 @@ func _ready() -> void:
 	if time_left <= 0:
 		time_left = TIMER_CHOICES[timer_choice] * 60
 
+		
 	var nav := HBoxContainer.new()
 	nav.add_child(make_btn("Search", show_screen.bind("search")))
 	nav.add_child(make_btn("Saved", open_saved))
 	nav.add_child(make_btn("Settings", open_settings))
+	nav.add_child(make_btn("Mins", cycle_mins))
+	timer_btn = make_btn("Start", toggle_timer)
+	nav.add_child(timer_btn)
+	timer_label = Label.new()
+	nav.add_child(timer_label)
 	root.add_child(nav)
-
+	
 	status = Label.new()
 	root.add_child(status)
 
@@ -212,11 +230,14 @@ func build_files(root: Control) -> void:
 	row.add_child(make_btn("< Up", go_up))
 	fav_btn = make_btn("Favorite", toggle_fav)
 	row.add_child(make_btn("Repo page", func(): OS.shell_open("https://github.com/" + repo)))
+	row.add_child(make_btn("Summary", show_summary))
 	row.add_child(fav_btn)
 	files_screen.add_child(row)
 
 	files_title = Label.new()
 	files_screen.add_child(files_title)
+
+	build_summary(files_screen)
 
 	files_list = ItemList.new()
 	files_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -226,6 +247,7 @@ func build_files(root: Control) -> void:
 func open_repo(full_name: String) -> void:
 	repo = full_name
 	path = ""
+	summary_box.visible = false
 	show_screen("files")
 	load_dir()
 
@@ -293,6 +315,8 @@ func build_reader(root: Control) -> void:
 	row.add_child(make_btn("Done", mark_read))
 	row.add_child(make_btn("GitHub", open_on_github))
 	row.add_child(make_btn("License", open_repo_page))
+	row.add_child(make_btn("Find", toggle_find))
+	row.add_child(make_btn("Funcs", toggle_funcs))
 	reader_screen.add_child(row)
 	
 	var row2 := HBoxContainer.new()
@@ -301,11 +325,7 @@ func build_reader(root: Control) -> void:
 	row2.add_child(speed_btn)
 	reader_screen.add_child(row2)
 	
-	row2.add_child(make_btn("Mins", cycle_mins))
-	timer_btn = make_btn("Start", toggle_timer)
-	row2.add_child(timer_btn)
-	timer_label = Label.new()
-	row2.add_child(timer_label)
+	
 	
 	row2.add_child(make_btn("Explain", explain))
 	
@@ -323,6 +343,9 @@ func build_reader(root: Control) -> void:
 	erow.add_child(make_btn("Close", func(): explain_box.visible = false))
 	explain_box.add_child(erow)
 	reader_screen.add_child(explain_box)
+	
+	build_find(reader_screen)
+	build_funcs(reader_screen)
 
 	code = CodeEdit.new()
 	code.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -360,6 +383,7 @@ func build_reader(root: Control) -> void:
 func open_file(key: String, jump_line: int = 0) -> void:
 	cur_key = key
 	explain_box.visible = false
+	func_box.visible = false
 	if jump_line == 0:
 		jump_line = int(store.data["resume"].get(key, 0))
 	file_title.text = key
@@ -371,7 +395,11 @@ func open_file(key: String, jump_line: int = 0) -> void:
 		var url := "https://raw.githubusercontent.com/%s/%s/HEAD/%s" % [
 			parts[0], parts[1], parts[2].uri_encode().replace("%2F", "/")]
 		var r: Dictionary = await gh.fetch(url)
+		if cur_key != key:
+			return
 		if not r["ok"]:
+			code.text = ""
+			loaded_key = key
 			status.text = error_text(r)
 			return
 		text = r["text"]
@@ -670,7 +698,7 @@ func update_timer_ui() -> void:
 
 func save_session() -> void:
 	store.data["timer_left"] = time_left
-	if cur_key != "":
+	if cur_key != "" and loaded_key == cur_key:
 		store.data["resume"][cur_key] = code.get_caret_line()
 		store.data["last_file"] = cur_key
 	store.save()
@@ -767,7 +795,7 @@ func explain() -> void:
 		status.text = "Tap in the middle of a word first."
 		return
 	explain_word = w
-	var info := Glossary.lookup(w)
+	var info := Glossary.lookup(w, cur_key.get_extension().to_lower())
 	if info == "":
 		info = "No built-in entry yet. Try Search web."
 	explain_label.text = "%s: %s" % [w, info]
@@ -778,3 +806,208 @@ func search_word() -> void:
 		return
 	var q := explain_word + " " + cur_key.get_extension() + " programming"
 	OS.shell_open("https://duckduckgo.com/?q=" + q.uri_encode())
+	
+	# ---------------- FIND IN FILE ----------------
+
+func build_find(parent: Control) -> void:
+	find_box = HBoxContainer.new()
+	find_box.visible = false
+	find_edit = LineEdit.new()
+	find_edit.placeholder_text = "Find in file"
+	find_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	find_edit.text_submitted.connect(func(_t): find_step(1))
+	find_edit.text_changed.connect(func(_t): update_find_count())
+	find_box.add_child(find_edit)
+	find_count = Label.new()
+	find_box.add_child(find_count)
+	find_box.add_child(make_btn("Prev", find_step.bind(-1)))
+	find_box.add_child(make_btn("Next", find_step.bind(1)))
+	find_box.add_child(make_btn("X", toggle_find))
+	parent.add_child(find_box)
+
+func toggle_find() -> void:
+	find_box.visible = not find_box.visible
+	if find_box.visible:
+		find_edit.grab_focus()
+		update_find_count()
+	else:
+		code.deselect()
+
+func count_matches(q: String) -> int:
+	if q == "":
+		return 0
+	var n := 0
+	for i in code.get_line_count():
+		var text := code.get_line(i)
+		var from := 0
+		while true:
+			var c := text.findn(q, from)
+			if c == -1:
+				break
+			n += 1
+			from = c + q.length()
+	return n
+
+func update_find_count() -> void:
+	find_count.text = "%d found" % count_matches(find_edit.text)
+
+func find_in_line(text: String, q: String, dir: int, limit: int) -> int:
+	if dir > 0:
+		return text.findn(q, limit)
+	var best := -1
+	var from := 0
+	while true:
+		var c := text.findn(q, from)
+		if c == -1 or c >= limit:
+			break
+		best = c
+		from = c + 1
+	return best
+
+func find_step(dir: int) -> void:
+	var q := find_edit.text
+	if q == "" or cur_key == "":
+		return
+	var total := code.get_line_count()
+	var line := code.get_caret_line()
+	var col := code.get_caret_column()
+	if code.has_selection():
+		if dir > 0:
+			line = code.get_selection_to_line()
+			col = code.get_selection_to_column()
+		else:
+			line = code.get_selection_from_line()
+			col = code.get_selection_from_column()
+	for i in total + 1:
+		var idx := posmod(line + i * dir, total)
+		var text := code.get_line(idx)
+		var limit := 0
+		if dir > 0:
+			limit = col if i == 0 else 0
+		else:
+			limit = col if i == 0 else text.length() + 1
+		var c := find_in_line(text, q, dir, limit)
+		if c != -1:
+			code.select(idx, c, idx, c + q.length())
+			code.center_viewport_to_caret()
+			update_find_count()
+			return
+	find_count.text = "0 found"
+
+# ---------------- JUMP TO FUNCTION ----------------
+
+func build_funcs(parent: Control) -> void:
+	func_box = VBoxContainer.new()
+	func_box.visible = false
+	func_list = ItemList.new()
+	func_list.custom_minimum_size.y = 300
+	func_list.item_clicked.connect(func(i, _p, _b): jump_to_func(i))
+	func_box.add_child(func_list)
+	func_box.add_child(make_btn("Close", func(): func_box.visible = false))
+	parent.add_child(func_box)
+
+func func_regex(ext: String) -> RegEx:
+	var re := RegEx.new()
+	match ext:
+		"c", "h", "cpp", "hpp", "cc":
+			re.compile(r"^[A-Za-z_][\w \t\*:&<>,]*[ \t\*&]([A-Za-z_]\w*)[ \t]*\([^;]*$")
+		"pas", "pp", "inc", "lpr", "dpr":
+			re.compile(r"(?i)^\s*(?:class\s+)?(?:procedure|function|constructor|destructor)\s+([A-Za-z_][\w\.]*)")
+		"s", "asm":
+			re.compile(r"^([A-Za-z_][\w$]*):")
+		_:
+			re.compile(r"^\s*(?:static\s+)?(?:func|def|function|fn)\s+([A-Za-z_]\w*)")
+	return re
+
+func toggle_funcs() -> void:
+	if func_box.visible:
+		func_box.visible = false
+		return
+	if cur_key == "":
+		return
+	var re := func_regex(cur_key.get_extension().to_lower())
+	func_list.clear()
+	for i in code.get_line_count():
+		var m := re.search(code.get_line(i))
+		if m == null:
+			continue
+		var fname := m.get_string(1)
+		if fname in ["if", "for", "while", "switch", "return", "else", "sizeof"]:
+			continue
+		var idx := func_list.add_item("%s   (line %d)" % [fname, i + 1])
+		func_list.set_item_metadata(idx, i)
+	if func_list.item_count == 0:
+		status.text = "No functions found in this file."
+		return
+	func_box.visible = true
+
+func jump_to_func(i: int) -> void:
+	var line := int(func_list.get_item_metadata(i))
+	code.set_caret_line(line)
+	code.set_caret_column(0)
+	code.center_viewport_to_caret()
+	func_box.visible = false
+	
+# ---------------- REPO SUMMARY ----------------
+
+func build_summary(parent: Control) -> void:
+	summary_box = VBoxContainer.new()
+	summary_box.visible = false
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size.y = 300
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	summary_label = Label.new()
+	summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	summary_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(summary_label)
+	summary_box.add_child(scroll)
+	summary_box.add_child(make_btn("Close summary", func(): summary_box.visible = false))
+	parent.add_child(summary_box)
+
+func show_summary() -> void:
+	if summary_box.visible:
+		summary_box.visible = false
+		return
+	if repo == "":
+		return
+	var which := repo
+	if not summary_cache.has(which):
+		status.text = "Loading summary..."
+		var r: Dictionary = await gh.repo_summary(which)
+		if not r["ok"]:
+			status.text = error_text(r)
+			return
+		status.text = ""
+		summary_cache[which] = format_summary(r)
+	if which != repo:
+		return
+	summary_label.text = summary_cache[which]
+	summary_box.visible = true
+
+func format_summary(r: Dictionary) -> String:
+	var info: Dictionary = r["info"]
+	var lines: Array = []
+	var desc = info.get("description")
+	if desc != null:
+		lines.append(str(desc))
+	var lic = info.get("license")
+	var lic_name := "none listed"
+	if lic is Dictionary:
+		lic_name = str(lic.get("name", "unknown"))
+	lines.append("Stars: %d   Size: %d KB   License: %s" % [
+		int(info.get("stargazers_count", 0)), int(info.get("size", 0)), lic_name])
+	var langs: Dictionary = r["languages"]
+	var total := 0.0
+	for k in langs:
+		total += float(langs[k])
+	if total > 0.0:
+		var parts: Array = []
+		for k in langs:
+			parts.append("%s %d%%" % [k, int(round(float(langs[k]) / total * 100.0))])
+		lines.append("Languages: " + ", ".join(parts))
+	var readme := str(r["readme"]).strip_edges()
+	if readme != "":
+		lines.append("")
+		lines.append("README:")
+		lines.append(readme.left(1500))
+	return "\n".join(lines)
