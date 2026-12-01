@@ -13,7 +13,7 @@ config_version=5
 config/name="codeTourist"
 run/main_scene="uid://ces1eegtne4hj"
 config/features=PackedStringArray("4.7", "Mobile")
-config/icon="res://icon.svg"
+config/icon="uid://bpm3ao2iy6oa3"
 
 [display]
 
