@@ -1,9 +1,18 @@
 extends Control
 
-const LANGS := ["Any","GDScript","C", "Pascal", "Assembly", "C++", "Python"]
+const LANGS := ["Any","GDScript","C", "Pascal", "Assembly", "C++", "Python", "Arduino", "Pi Pico", "ESP32", "MicroPython", "STM32", "AVR"]
 const BLUE := Color(0.2, 0.4, 0.9, 0.3)
 const RED := Color(0.9, 0.2, 0.2, 0.3)
 const CLEAR := Color(0, 0, 0, 0)
+
+const TOPICS := {
+	"Arduino": "arduino",
+	"Pi Pico": "raspberry-pi-pico",
+	"ESP32": "esp32",
+	"MicroPython": "micropython",
+	"STM32": "stm32",
+	"AVR": "avr",
+}
 
 const PALETTES := {
 	"Green":  {"bg": "000800", "fg": "33ff33", "btn": "0a2a0a", "hi": "1f5f1f"},
@@ -202,10 +211,14 @@ func build_search(root: Control) -> void:
 
 func do_search() -> void:
 	var lang: String = lang_pick.get_item_text(lang_pick.selected)
-	if lang == "Any":
+	var term := term_edit.text
+	if TOPICS.has(lang):
+		term += " topic:" + TOPICS[lang]
+		lang = ""
+	elif lang == "Any":
 		lang = ""
 	status.text = "Searching..."
-	var r: Dictionary = await gh.search(term_edit.text, lang, small_check.button_pressed)
+	var r: Dictionary = await gh.search(term, lang, small_check.button_pressed)
 	if not r["ok"]:
 		status.text = error_text(r)
 		return
@@ -504,7 +517,7 @@ func make_highlighter(ext: String) -> CodeHighlighter:
 	var fold_case := false
 	var kw: Array = []
 	match ext:
-		"c", "h", "cpp", "hpp", "cc":
+		"c", "h", "cpp", "hpp", "cc", "ino":
 			kw = ["if","else","for","while","do","switch","case","default","break","continue","return","goto","typedef","struct","union","enum","sizeof","static","const","extern","void","int","char","float","double","long","short","unsigned","signed","volatile","register","inline","class","public","private","new","delete"]
 			h.add_color_region("//", "", comment, true)
 			h.add_color_region("/*", "*/", comment)

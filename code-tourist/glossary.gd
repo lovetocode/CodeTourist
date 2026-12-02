@@ -68,6 +68,14 @@ const DATA := {
 	"downto": "Makes a for loop count down instead of up.",
 	"div": "Integer division.",
 	"mod": "Remainder after division.",
+	"setup": "Arduino: runs once when the board powers on or resets.",
+	"loop": "Arduino: runs over and over forever after setup.",
+	"pinmode": "Sets a pin as INPUT or OUTPUT. pinMode(13, OUTPUT).",
+	"digitalwrite": "Sets an output pin HIGH or LOW. Turns an LED on or off.",
+	"digitalread": "Reads a pin: HIGH or LOW. Used for buttons.",
+	"analogread": "Reads a voltage on an analog pin as a number, 0 to 1023 on classic Arduinos.",
+	"delay": "Pauses the program for that many milliseconds.",
+	"serial": "The USB serial connection. Serial.println() prints to your computer.",
 }
 
 const GD_DATA := {
